@@ -8,15 +8,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import {
-  EVENTS_KEY,
-  LOADS_KEY,
-  readEvents,
-  readLoads,
-  type DiagnosticEvent,
-  type Loads,
-} from "../hooks/diagnostics";
 import { fieldsOf } from "../hooks/detail";
+import {
+  readSessionLog,
+  SESSION_KEY_PREFIX,
+  type DiagnosticEvent,
+  type SessionLog,
+} from "../hooks/diagnostics";
 
 /** A store file's name: the plugin, its marketplace (`inline` under --plugin-dir) and a hash. */
 export const STORE_FILE = /^tool-lines_.+\.json$/;
@@ -80,21 +78,57 @@ function describe(event: DiagnosticEvent): string {
   )} tool rows left to the engine${glitch}`;
 }
 
-/** The log as lines a person reads, oldest first, with sessions that loaded the module again. */
-export function formatReport(
-  events: readonly DiagnosticEvent[],
-  loads: Loads,
-): string[] {
-  const reloaded = Object.entries(loads)
-    .filter(([, times]) => times.length > 1)
+export type Session = SessionLog & { id: string };
+
+/** The session logs a store file holds. */
+export function sessionsIn(store: unknown): Session[] {
+  return Object.entries(fieldsOf(store) ?? {})
+    .filter(([key]) => key.startsWith(SESSION_KEY_PREFIX))
+    .map(([key, log]) => {
+      const { version, loads, events } = readSessionLog(log);
+      return {
+        id: key.slice(SESSION_KEY_PREFIX.length),
+        version,
+        loads,
+        events,
+      };
+    });
+}
+
+/** The sessions whose id starts with `session`, keeping only loads and events from `since` on. */
+export function selectSessions(
+  sessions: readonly Session[],
+  { since = 0, session = "" }: { since?: number; session?: string },
+): Session[] {
+  const isRecent = (time: string) => Date.parse(time) >= since;
+  return sessions
+    .filter(({ id }) => id.startsWith(session))
+    .map(({ id, version, loads, events }) => ({
+      id,
+      version,
+      loads: loads.filter(isRecent),
+      events: events.filter((event) => isRecent(event.at)),
+    }))
+    .filter(({ loads, events }) => loads.length > 0 || events.length > 0);
+}
+
+/** The log as lines a person reads, oldest first, after the sessions that loaded the mod again. */
+export function formatReport(sessions: readonly Session[]): string[] {
+  const reloaded = sessions
+    .filter(({ loads }) => loads.length > 1)
     .map(
-      ([session, times]) =>
-        `session ${session} loaded the mod ${times.length} times (a reload or a worker restart): ${times.join(", ")}`,
+      ({ id, loads }) =>
+        `session ${id} loaded the mod ${loads.length} times (a reload or a worker restart): ${loads.join(", ")}`,
     );
-  const lines = events.map(
-    (event) =>
-      `${event.at}  ${event.session?.slice(0, 8) ?? "????????"}  ${describe(event)}`,
-  );
+  const lines = sessions
+    .flatMap(({ id, version, events }) =>
+      events.map((event) => ({ id, version, event })),
+    )
+    .toSorted((a, b) => a.event.at.localeCompare(b.event.at))
+    .map(
+      ({ id, version, event }) =>
+        `${event.at}  ${id.slice(0, 8)}  ${version ?? "?"}  ${describe(event)}`,
+    );
   return [
     ...reloaded,
     ...(reloaded.length > 0 && lines.length > 0 ? [""] : []),
@@ -102,9 +136,7 @@ export function formatReport(
   ];
 }
 
-async function readStores(
-  configDir: string,
-): Promise<{ events: DiagnosticEvent[]; loads: Loads }> {
+async function readSessions(configDir: string): Promise<Session[]> {
   const folder = join(configDir, "plugins", "store");
   const names = (await readdir(folder).catch(() => [])).filter((name) =>
     STORE_FILE.test(name),
@@ -114,16 +146,7 @@ async function readStores(
       JSON.parse(await readFile(join(folder, name), "utf8")),
     ),
   );
-  const valuesOf = (key: string) =>
-    stores.map((store): unknown => fieldsOf(store)?.[key]);
-  return {
-    events: valuesOf(EVENTS_KEY)
-      .flatMap(readEvents)
-      .toSorted((a, b) => a.at.localeCompare(b.at)),
-    loads: Object.fromEntries(
-      valuesOf(LOADS_KEY).flatMap((value) => Object.entries(readLoads(value))),
-    ),
-  };
+  return stores.flatMap(sessionsIn);
 }
 
 if (import.meta.main) {
@@ -135,21 +158,14 @@ if (import.meta.main) {
     },
   });
   const configDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
-  const { events, loads } = await readStores(configDir);
-  const since =
-    values.since === undefined ? 0 : parseSince(values.since, Date.now());
-  const matches = (session: string | undefined) =>
-    values.session === undefined ||
-    (session?.startsWith(values.session) ?? false);
-  const shownEvents = events.filter(
-    (event) => Date.parse(event.at) >= since && matches(event.session),
-  );
-  const shownLoads = Object.fromEntries(
-    Object.entries(loads).filter(([session]) => matches(session)),
-  );
+  const sessions = selectSessions(await readSessions(configDir), {
+    since:
+      values.since === undefined ? 0 : parseSince(values.since, Date.now()),
+    session: values.session ?? "",
+  });
   console.log(
     values.json
-      ? JSON.stringify({ loads: shownLoads, events: shownEvents }, null, 2)
-      : formatReport(shownEvents, shownLoads).join("\n"),
+      ? JSON.stringify(sessions, null, 2)
+      : formatReport(sessions).join("\n"),
   );
 }

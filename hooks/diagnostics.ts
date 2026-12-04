@@ -5,22 +5,19 @@ import { fieldsOf } from "./detail";
 // MARK: Diagnostics
 
 // The mod keeps a short log in its own store, a JSON file kept between sessions, so a glitch
-// that comes at random can be explained later: each load of the module per session, each switch
-// of the view the mod follows, and each hook that failed. `bun run diagnostics` prints it.
+// that comes at random can be explained later: each load of the module, each switch of the view
+// the mod follows, and each hook that failed. `bun run diagnostics` prints it.
 
-/** The store key of the event log. */
-export const EVENTS_KEY = "diagnostics";
+/** A session's log is the store key with this prefix and the session's id. */
+export const SESSION_KEY_PREFIX = "session:";
 
-/** The store key of the module's loads, as `{ [session]: ISO time[] }`. */
-export const LOADS_KEY = "loads";
+/** The most sessions the store keeps; the oldest go first. */
+export const SESSIONS_LIMIT = 30;
 
-/** The most events the log keeps; the oldest go first. */
-export const EVENTS_LIMIT = 300;
+/** The most events a session keeps; the oldest go first. */
+export const EVENTS_LIMIT = 200;
 
-/** The most sessions whose loads are kept; the oldest go first. */
-export const LOADS_SESSION_LIMIT = 50;
-
-const LOADS_PER_SESSION_LIMIT = 20;
+const LOADS_LIMIT = 20;
 
 const MESSAGE_LIMIT = 300;
 
@@ -35,19 +32,27 @@ export type DiagnosticKind = "view" | "failure";
 export type DiagnosticEvent = {
   /** When it happened, as an ISO time. */
   at: string;
-  /** When the module that wrote it loaded: two values in one session mean it loaded again. */
+  /** When the module that logged it loaded, one of the session's `loads`. */
   loadedAt: string;
-  /** The session's id, the name of its transcript file. */
-  session?: string | undefined;
-  /** The Claude Code version. */
-  version?: string | undefined;
   kind: DiagnosticKind;
   detail: DiagnosticDetail;
 };
 
-export type Loads = Record<string, string[]>;
+/** One session's log. Each session writes its own key, so sessions never overwrite each other. */
+export type SessionLog = {
+  /** The Claude Code version. */
+  version?: string | undefined;
+  /** When the module loaded, as ISO times: a second one means a reload or a worker restart. */
+  loads: string[];
+  events: DiagnosticEvent[];
+};
 
 const KINDS: readonly string[] = ["view", "failure"] satisfies DiagnosticKind[];
+
+const stringsIn = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
 
 function isDiagnosticEvent(value: unknown): value is DiagnosticEvent {
   const fields = fieldsOf(value);
@@ -60,47 +65,44 @@ function isDiagnosticEvent(value: unknown): value is DiagnosticEvent {
   );
 }
 
-/** The events of a stored log, dropping anything that is not one. */
-export function readEvents(log: unknown): DiagnosticEvent[] {
-  return Array.isArray(log) ? log.filter(isDiagnosticEvent) : [];
+/** A stored session log, dropping anything that is not part of one. */
+export function readSessionLog(value: unknown): SessionLog {
+  const fields = fieldsOf(value);
+  const events = fields?.events;
+  return {
+    version: typeof fields?.version === "string" ? fields.version : undefined,
+    loads: stringsIn(fields?.loads),
+    events: Array.isArray(events) ? events.filter(isDiagnosticEvent) : [],
+  };
 }
 
-/** The loads of a stored record, dropping anything that is not one. */
-export function readLoads(loads: unknown): Loads {
-  return Object.fromEntries(
-    Object.entries(fieldsOf(loads) ?? {}).map(([session, times]) => [
-      session,
-      Array.isArray(times)
-        ? times.filter((time): time is string => typeof time === "string")
-        : [],
-    ]),
-  );
-}
-
-/** `log` with `events` added, cut to the newest `limit`. */
-export function appendEvents(
+/** `log` with a load and events added, each list cut to its newest entries. */
+export function appendToSessionLog(
   log: unknown,
-  events: readonly DiagnosticEvent[],
-  limit = EVENTS_LIMIT,
-): DiagnosticEvent[] {
-  return [...readEvents(log), ...events].slice(-limit);
+  addition: {
+    version?: string | undefined;
+    load?: string | undefined;
+    events: readonly DiagnosticEvent[];
+  },
+  eventsLimit = EVENTS_LIMIT,
+): SessionLog {
+  const kept = readSessionLog(log);
+  const loads =
+    addition.load === undefined ? kept.loads : [...kept.loads, addition.load];
+  return {
+    version: addition.version ?? kept.version,
+    loads: loads.slice(-LOADS_LIMIT),
+    events: [...kept.events, ...addition.events].slice(-eventsLimit),
+  };
 }
 
-/** `loads` with a load of `session` added, keeping the newest sessions. */
-export function appendLoad(
-  loads: unknown,
-  session: string,
-  loadedAt: string,
-  limit = LOADS_SESSION_LIMIT,
-): Loads {
-  const kept = new Map(Object.entries(readLoads(loads)));
-  const times = [...(kept.get(session) ?? []), loadedAt].slice(
-    -LOADS_PER_SESSION_LIMIT,
-  );
-  // Deleted first, the session moves to the end, so the oldest sessions are cut.
-  kept.delete(session);
-  kept.set(session, times);
-  return Object.fromEntries([...kept].slice(-limit));
+/** The session keys to delete so the store keeps the newest `limit`, given keys oldest first. */
+export function staleSessionKeys(
+  keys: readonly string[],
+  limit = SESSIONS_LIMIT,
+): string[] {
+  const sessions = keys.filter((key) => key.startsWith(SESSION_KEY_PREFIX));
+  return sessions.slice(0, Math.max(sessions.length - limit, 0));
 }
 
 /** The facts of a failed hook, its message cut so one event stays small. */
@@ -119,47 +121,48 @@ export function failureDetail(
 
 const LOADED_AT = new Date().toISOString();
 
-type Context = Pick<DiagnosticEvent, "session" | "version">;
+type Context = { key: string; version: string | undefined };
 
 let context: Promise<Context> | undefined;
-let isLoadPending = false;
 let isLoadNoted = false;
+let isLoadPending = false;
 // Events wait here while a write is in flight, so a storm of failures is one write.
-let pending: Omit<DiagnosticEvent, keyof Context>[] = [];
+let pending: DiagnosticEvent[] = [];
 let isFlushing = false;
 
 async function contextOf($: EngineInterface): Promise<Context> {
   const [session, version] = await Promise.all([
-    $.session.id().catch(() => undefined),
+    $.session.id().catch(() => "unknown"),
     $.session
       .version()
       .then((found) => found.version)
       .catch(() => undefined),
   ]);
-  return { session, version };
+  return { key: SESSION_KEY_PREFIX + session, version };
 }
 
 async function flush($: EngineInterface): Promise<void> {
   isFlushing = true;
   try {
     context ??= contextOf($);
-    const { session, version } = await context;
+    const { key, version } = await context;
     while (isLoadPending || pending.length > 0) {
-      if (isLoadPending) {
-        isLoadPending = false;
-        if (session === undefined) continue;
-        // oxlint-disable-next-line no-await-in-loop -- one write at a time keeps the log whole
-        const loads = await $.store.get(LOADS_KEY);
-        // oxlint-disable-next-line no-await-in-loop -- as above
-        await $.store.set(LOADS_KEY, appendLoad(loads, session, LOADED_AT));
-        continue;
-      }
-      const batch = pending.map((event) => ({ ...event, session, version }));
+      const load = isLoadPending ? LOADED_AT : undefined;
+      const events = pending;
+      isLoadPending = false;
       pending = [];
+      // oxlint-disable-next-line no-await-in-loop -- one write at a time keeps the log whole
+      const log = await $.store.get(key);
       // oxlint-disable-next-line no-await-in-loop -- as above
-      const log = await $.store.get(EVENTS_KEY);
+      await $.store.set(
+        key,
+        appendToSessionLog(log, { version, load, events }),
+      );
+      if (load === undefined) continue;
       // oxlint-disable-next-line no-await-in-loop -- as above
-      await $.store.set(EVENTS_KEY, appendEvents(log, batch));
+      const stale = staleSessionKeys(await $.store.keys());
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      await Promise.all(stale.map((staleKey) => $.store.delete(staleKey)));
     }
   } catch {
     // The log is for the author: a store that refuses never touches what the person sees.
@@ -167,10 +170,6 @@ async function flush($: EngineInterface): Promise<void> {
   } finally {
     isFlushing = false;
   }
-}
-
-function startFlush($: EngineInterface): void {
-  if (!isFlushing) void flush($);
 }
 
 /**
@@ -181,7 +180,7 @@ export function noteLoad($: EngineInterface): void {
   if (isLoadNoted) return;
   isLoadNoted = true;
   isLoadPending = true;
-  startFlush($);
+  if (!isFlushing) void flush($);
 }
 
 /** Logs an event, never waiting for it: the write runs after the hook returns. */
@@ -196,5 +195,6 @@ export function diagnose(
     kind,
     detail,
   });
-  startFlush($);
+  noteLoad($);
+  if (!isFlushing) void flush($);
 }

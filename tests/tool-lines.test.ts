@@ -8,12 +8,11 @@ import {
 } from "claude-code/testing";
 
 import {
-  appendEvents,
-  appendLoad,
-  EVENTS_KEY,
-  LOADS_KEY,
-  readEvents,
-  readLoads,
+  appendToSessionLog,
+  readSessionLog,
+  SESSION_KEY_PREFIX,
+  SESSIONS_LIMIT,
+  staleSessionKeys,
   type DiagnosticEvent,
 } from "../hooks/diagnostics";
 import { shortenCommand, shortenPaths } from "../hooks/register";
@@ -120,8 +119,14 @@ function answerPanes(on: TestOn, open: ReadonlySet<string>) {
 
 // Stands for the plugin's store and the session beneath the mod. `written(key)` resolves with
 // the value of the key's next write, since the mod writes its log after the hook returns.
-function fakeStore(on: TestOn, { isRefused = false } = {}) {
-  const entries = new Map<string, unknown>();
+function fakeStore(
+  on: TestOn,
+  {
+    isRefused = false,
+    keys = [],
+  }: { isRefused?: boolean; keys?: readonly string[] } = {},
+) {
+  const entries = new Map<string, unknown>(keys.map((key) => [key, {}]));
   const waiting = new Map<string, (value: unknown) => void>();
   on("session.id", () => ({ value: "session-1" }));
   on("store.get", ($, e) => ({ value: entries.get(e.key) }));
@@ -131,11 +136,21 @@ function fakeStore(on: TestOn, { isRefused = false } = {}) {
     waiting.get(e.key)?.(e.value);
     return { value: undefined };
   });
+  on("store.keys", () => ({ value: [...entries.keys()] }));
+  on("store.delete", ($, e) => {
+    entries.delete(e.key);
+    return { value: undefined };
+  });
   return {
-    written: (key: string) =>
-      new Promise<unknown>((resolve) => waiting.set(key, resolve)),
+    keys: () => [...entries.keys()],
+    written: async (key = SESSION_LOG) =>
+      readSessionLog(
+        await new Promise<unknown>((resolve) => waiting.set(key, resolve)),
+      ),
   };
 }
+
+const SESSION_LOG = `${SESSION_KEY_PREFIX}session-1`;
 
 // Nested Text children read as one line, the way the terminal paints them.
 function shown(node: unknown): string {
@@ -305,17 +320,20 @@ test("a group row the engine draws expanded reports the expanded view", async ($
 test("logs a switch of view with its source, and on the way back how long it lasted", async ($, on) => {
   fakeEngine(on);
   const store = fakeStore(on);
-  const opened = store.written(EVENTS_KEY);
+  const opened = store.written();
   await mount($, "UserMessage", prompt(true));
-  const [open] = readEvents(await opened);
-  expect(open?.kind).toBe("view");
-  expect(open?.session).toBe("session-1");
-  expect(open?.detail).toEqual({ component: "UserMessage", isExpanded: true });
+  const log = await opened;
+  expect(log.loads.length).toBe(1);
+  expect(log.events.map((event) => event.detail)).toEqual([
+    { component: "UserMessage", isExpanded: true },
+  ]);
 
+  // One row drawn twice is one row left to the engine.
   await mount($, "ToolUse", BASH_ROW);
-  const closed = store.written(EVENTS_KEY);
+  await mount($, "ToolUse", BASH_ROW);
+  const closed = store.written();
   await mount($, "UserMessage", prompt(false));
-  const [, back] = readEvents(await closed);
+  const back = (await closed).events[1];
   expect(back?.detail.isExpanded).toBe(false);
   expect(back?.detail.rowsLeftToEngine).toBe(1);
   expect(typeof back?.detail.expandedMs).toBe("number");
@@ -324,7 +342,7 @@ test("logs a switch of view with its source, and on the way back how long it las
 test("logs a tool row whose hook failed, which the engine then draws", async ($, on) => {
   fakeEngine(on);
   const store = fakeStore(on);
-  const failed = store.written(EVENTS_KEY);
+  const failed = store.written();
   // A long id that is not a string, which the engine never sends: hashing it throws.
   const broken = { ...BASH_ROW };
   Reflect.set(
@@ -334,20 +352,28 @@ test("logs a tool row whose hook failed, which the engine then draws", async ($,
   );
   const ui = await mount($, "ToolUse", broken);
   expect(shown(await ui.drawn())).toBe("engine");
-  const [failure] = readEvents(await failed);
-  expect(failure?.kind).toBe("failure");
+  const failure = (await failed).events.find(
+    (event) => event.kind === "failure",
+  );
   expect(failure?.detail.hook).toBe("ToolUse");
   expect(failure?.detail.kind).toBe("throw");
   expect(String(failure?.detail.message)).toMatch(/codePointAt/);
 });
 
-test("records the module's load under its session", async ($, on) => {
-  const store = fakeStore(on);
-  const loaded = store.written(LOADS_KEY);
+test("records the module's load in its session's own key and drops the oldest sessions", async ($, on) => {
+  const oldest = Array.from(
+    { length: SESSIONS_LIMIT },
+    (_, index) => `${SESSION_KEY_PREFIX}old-${index}`,
+  );
+  const store = fakeStore(on, { keys: ["other", ...oldest] });
+  const loaded = store.written();
   await mount($, "ToolUse", BASH_ROW);
-  const loads = readLoads(await loaded);
-  expect(Object.keys(loads)).toEqual(["session-1"]);
-  expect(loads["session-1"]?.length).toBe(1);
+  expect((await loaded).loads.length).toBe(1);
+  expect((await loaded).events).toEqual([]);
+  await mount($, "ToolUse", { ...BASH_ROW, tool_use_id: "toolu_2" });
+  expect(store.keys()).not.toContain(oldest[0]);
+  expect(store.keys()).toContain("other");
+  expect(store.keys()).toContain(SESSION_LOG);
 });
 
 test("a store that refuses the log leaves the line drawn", async ($, on) => {
@@ -367,18 +393,28 @@ const viewEvent = (at: string): DiagnosticEvent => ({
   detail: {},
 });
 
-test("keeps the newest events and the newest sessions' loads", () => {
+test("keeps each session's newest events, and the newest sessions", () => {
+  const log = appendToSessionLog(
+    {
+      version: "2.1.302",
+      loads: ["0"],
+      events: [viewEvent("1"), viewEvent("2")],
+    },
+    { load: "3", events: [viewEvent("3")] },
+    2,
+  );
+  expect(log.version).toBe("2.1.302");
+  expect(log.loads).toEqual(["0", "3"]);
+  expect(log.events.map((event) => event.at)).toEqual(["2", "3"]);
   expect(
-    appendEvents([viewEvent("1"), viewEvent("2")], [viewEvent("3")], 2).map(
-      (e) => e.at,
+    readSessionLog({ version: 7, loads: "x", events: [{ at: 1 }] }),
+  ).toEqual({ version: undefined, loads: [], events: [] });
+  expect(
+    staleSessionKeys(
+      [`${SESSION_KEY_PREFIX}a`, "other", `${SESSION_KEY_PREFIX}b`],
+      1,
     ),
-  ).toEqual(["2", "3"]);
-  expect(appendEvents("not a list", [viewEvent("1")]).length).toBe(1);
-
-  const loads = appendLoad({ a: ["1"], b: ["2"] }, "a", "3", 2);
-  expect(Object.keys(loads)).toEqual(["b", "a"]);
-  expect(loads.a).toEqual(["1", "3"]);
-  expect(Object.keys(appendLoad(loads, "c", "4", 2))).toEqual(["a", "c"]);
+  ).toEqual([`${SESSION_KEY_PREFIX}a`]);
 });
 
 // MARK: ToolGroup

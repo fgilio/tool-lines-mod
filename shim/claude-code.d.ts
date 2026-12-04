@@ -276,6 +276,8 @@ declare module "claude-code" {
     store: {
       get: (key: string) => Promise<unknown>;
       set: (key: string, value: unknown) => Promise<void>;
+      delete: (key: string) => Promise<void>;
+      keys: () => Promise<string[]>;
     };
     session: {
       id: () => Promise<string>;
@@ -295,6 +297,8 @@ declare module "claude-code" {
     "ui.panes": Record<string, never>;
     "store.get": { key: string };
     "store.set": { key: string; value: unknown };
+    "store.delete": { key: string };
+    "store.keys": Record<string, never>;
     "session.id": Record<string, never>;
   };
 
@@ -306,6 +310,8 @@ declare module "claude-code" {
     "ui.panes": ValueOrDeny<readonly UiPane[]>;
     "store.get": ValueOrDeny<unknown>;
     "store.set": ValueOrDeny<void>;
+    "store.delete": ValueOrDeny<void>;
+    "store.keys": ValueOrDeny<string[]>;
     "session.id": ValueOrDeny<string>;
   };
 

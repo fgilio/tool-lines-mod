@@ -21,12 +21,13 @@ Clicks reach the mod in the fullscreen terminal.
 
 ## Diagnostics
 
-Sometimes a row loses its `tool_call:` line and Claude Code draws its own `● Bash(…)` in its place. To find out why, the mod keeps a short log in its store, a JSON file at `~/.claude/plugins/store/tool-lines_<marketplace>-<hash>.json`:
+Sometimes a row loses its `tool_call:` line and Claude Code draws its own `● Bash(…)` in its place. To find out why, the mod keeps a short log in its store, a JSON file at `~/.claude/plugins/store/tool-lines_<marketplace>-<hash>.json`. Each session writes its own key, `session:<id>`, and the store keeps the newest 30 sessions:
 
-- **`loads`**: when the module loaded, per session. Two loads in one session mean a plugin reload or a restart of the hook worker, which also clears the mod's memory.
-- **`diagnostics`**: the newest 300 events, each with its time, session id and Claude Code version:
+- **`loads`**: when the module loaded. Two loads in one session mean a plugin reload or a restart of the hook worker, which also clears the mod's memory.
+- **`events`**: the newest 200, each with its time:
   - a switch between the compact view and the expanded one (ctrl+o): the row that reported it and, on the way back, how long the expanded view lasted and how many tool rows it left to Claude Code
   - a hook that failed: which one, whether it threw or ran out of time, its message, and the tool call it drew
+- **`version`**: the Claude Code version.
 
 Print the log from this repository:
 

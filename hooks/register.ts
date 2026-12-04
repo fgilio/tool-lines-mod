@@ -249,10 +249,10 @@ const noteStyle = (isError: boolean) =>
 // is open. The last one heard is mirrored here so every tool site leaves that view to the engine.
 // A module variable, so a hot reload forgets it until one of those rows draws again.
 let isExpandedView = false;
-// When the expanded view began and how many tool rows went to the engine since: a switch that
+// When the expanded view began and which tool rows went to the engine since: a switch that
 // lasts a moment and hands rows over is a glitch, not the person opening ctrl+o.
 let expandedSince = 0;
-let rowsLeftToEngine = 0;
+const rowsLeftToEngine = new Set<string>();
 
 function isCompact(surface: string): boolean {
   return surface === "terminal" && !isExpandedView;
@@ -279,10 +279,13 @@ function noteView(
     isExpanded,
     ...(isExpanded
       ? {}
-      : { expandedMs: now - expandedSince, rowsLeftToEngine }),
+      : {
+          expandedMs: now - expandedSince,
+          rowsLeftToEngine: rowsLeftToEngine.size,
+        }),
   });
   expandedSince = now;
-  rowsLeftToEngine = 0;
+  rowsLeftToEngine.clear();
   $.ui.invalidate("ui.render");
 }
 
@@ -375,7 +378,9 @@ export const register: Register = (on) => {
 
   on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
     noteLoad($);
-    if (e.surface === "terminal" && isExpandedView) rowsLeftToEngine++;
+    if (e.surface === "terminal" && isExpandedView) {
+      rowsLeftToEngine.add(e.props.tool_use_id);
+    }
     if (!isCompact(e.surface)) return next(e);
     const { Box, Text, Button } = $.ui.resolve(e);
     const line = lineFor(
