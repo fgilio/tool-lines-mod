@@ -273,7 +273,17 @@ declare module "claude-code" {
     env: {
       get: (name: string) => Promise<string | undefined>;
     };
+    store: {
+      get: (key: string) => Promise<unknown>;
+      set: (key: string, value: unknown) => Promise<void>;
+    };
+    session: {
+      id: () => Promise<string>;
+      version: () => Promise<SessionVersion>;
+    };
   }
+
+  export type SessionVersion = { version: string };
 
   // MARK: Hooks
 
@@ -283,6 +293,9 @@ declare module "claude-code" {
     "ui.open": PaneOpenArgs;
     "ui.close": PaneCloseInput;
     "ui.panes": Record<string, never>;
+    "store.get": { key: string };
+    "store.set": { key: string; value: unknown };
+    "session.id": Record<string, never>;
   };
 
   export type ResultOf = {
@@ -291,6 +304,9 @@ declare module "claude-code" {
     "ui.open": ValueOrDeny<UiOpenResult>;
     "ui.close": ValueOrDeny<void>;
     "ui.panes": ValueOrDeny<readonly UiPane[]>;
+    "store.get": ValueOrDeny<unknown>;
+    "store.set": ValueOrDeny<void>;
+    "session.id": ValueOrDeny<string>;
   };
 
   export type EventName = keyof EventOf;
@@ -314,7 +330,16 @@ declare module "claude-code" {
     next: Next<E, R>,
   ) => R | Promise<R>;
 
-  export type Caught = { readonly error: unknown; readonly called: boolean };
+  export type HookFailure = {
+    readonly kind: "throw" | "timeout";
+    readonly message?: string;
+    readonly budget: number;
+  };
+
+  export type Caught = {
+    readonly error: HookFailure;
+    readonly called: boolean;
+  };
 
   export type CatchHandler<E, R> = (
     $: EngineInterface,

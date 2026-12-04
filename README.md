@@ -19,6 +19,25 @@ Forked from the `tool-lines` mod in [Tickloop/claude-mods](https://github.com/Ti
 
 Clicks reach the mod in the fullscreen terminal.
 
+## Diagnostics
+
+Sometimes a row loses its `tool_call:` line and Claude Code draws its own `● Bash(…)` in its place. To find out why, the mod keeps a short log in its store, a JSON file at `~/.claude/plugins/store/tool-lines_<marketplace>-<hash>.json`:
+
+- **`loads`**: when the module loaded, per session. Two loads in one session mean a plugin reload or a restart of the hook worker, which also clears the mod's memory.
+- **`diagnostics`**: the newest 300 events, each with its time, session id and Claude Code version:
+  - a switch between the compact view and the expanded one (ctrl+o): the row that reported it and, on the way back, how long the expanded view lasted and how many tool rows it left to Claude Code
+  - a hook that failed: which one, whether it threw or ran out of time, its message, and the tool call it drew
+
+Print the log from this repository:
+
+```sh
+bun run diagnostics                  # everything, oldest first
+bun run diagnostics --since 2h       # an age (30m, 2h, 3d) or an ISO time
+bun run diagnostics --session 496db952 --json
+```
+
+A switch to the expanded view that lasts under 1.5 seconds and leaves rows to Claude Code is not a ctrl+o anyone pressed, so the report marks it `<< LIKELY GLITCH`. The session id names the transcript, `~/.claude/projects/*/<session>.jsonl`, to see what the session was doing at that time. The log writes nothing for the common path: only these rare events, after the hook returns.
+
 ## Requirements
 
 - Claude Code 2.1.302 or newer. CI runs the mod's tests on 2.1.302.
