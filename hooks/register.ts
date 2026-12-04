@@ -3,6 +3,12 @@ import type { EngineInterface, Register } from "claude-code";
 
 import type { ToolDetail, ToolFacts } from "../types";
 import {
+  diagnose,
+  failureDetail,
+  noteLoad,
+  type DiagnosticDetail,
+} from "./diagnostics";
+import {
   fieldsOf,
   inputSections,
   outputSections,
@@ -243,6 +249,10 @@ const noteStyle = (isError: boolean) =>
 // is open. The last one heard is mirrored here so every tool site leaves that view to the engine.
 // A module variable, so a hot reload forgets it until one of those rows draws again.
 let isExpandedView = false;
+// When the expanded view began and which tool rows went to the engine since: a switch that
+// lasts a moment and hands rows over is a glitch, not the person opening ctrl+o.
+let expandedSince = 0;
+const rowsLeftToEngine = new Set<string>();
 
 function isCompact(surface: string): boolean {
   return surface === "terminal" && !isExpandedView;
@@ -256,9 +266,26 @@ function expandedFlag(props: object): boolean | undefined {
 }
 
 // Tool rows keep their last answer until asked again, so a switch of view redraws them.
-function noteView($: EngineInterface, isExpanded: boolean | undefined): void {
+function noteView(
+  $: EngineInterface,
+  isExpanded: boolean | undefined,
+  source: DiagnosticDetail,
+): void {
   if (isExpanded === undefined || isExpanded === isExpandedView) return;
   isExpandedView = isExpanded;
+  const now = Date.now();
+  diagnose($, "view", {
+    ...source,
+    isExpanded,
+    ...(isExpanded
+      ? {}
+      : {
+          expandedMs: now - expandedSince,
+          rowsLeftToEngine: rowsLeftToEngine.size,
+        }),
+  });
+  expandedSince = now;
+  rowsLeftToEngine.clear();
   $.ui.invalidate("ui.render");
 }
 
@@ -333,7 +360,9 @@ export const register: Register = (on) => {
     "ui.render",
     { component: "UserMessage", props: { origin: { kind: "composer" } } },
     async ($, e, next) => {
-      if (e.surface === "terminal") noteView($, e.props.isExpanded);
+      if (e.surface === "terminal") {
+        noteView($, e.props.isExpanded, { component: "UserMessage" });
+      }
       if (!isCompact(e.surface)) return next(e);
       const { Box } = $.ui.resolve(e);
       return Box({
@@ -342,9 +371,16 @@ export const register: Register = (on) => {
         children: [await next(e)],
       });
     },
-  );
+  ).catch(($, e, next) => {
+    diagnose($, "failure", failureDetail("UserMessage", next.error));
+    return next(e);
+  });
 
   on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
+    noteLoad($);
+    if (e.surface === "terminal" && isExpandedView) {
+      rowsLeftToEngine.add(e.props.tool_use_id);
+    }
     if (!isCompact(e.surface)) return next(e);
     const { Box, Text, Button } = $.ui.resolve(e);
     const line = lineFor(
@@ -453,22 +489,52 @@ export const register: Register = (on) => {
         }),
       ],
     });
+  }).catch(($, e, next) => {
+    // Without a line of its own the engine draws the row, which is the glitch the log is for.
+    diagnose($, "failure", {
+      ...failureDetail("ToolUse", next.error),
+      tool: e.props.tool,
+      tool_use_id: e.props.tool_use_id,
+    });
+    return next(e);
   });
 
   // Unfolding hands each grouped read or search to the ToolUse hook, so it flows like every other call.
   on("ui.render", { component: "ToolGroup" }, async ($, e, next) => {
     // The engine's own flag, before this hook unfolds the group: true only in an expanded view.
-    if (e.surface === "terminal") noteView($, e.props.isExpanded);
+    if (e.surface === "terminal") {
+      noteView($, e.props.isExpanded, {
+        component: "ToolGroup",
+        calls: e.props.calls.length,
+        isActive: e.props.isActive,
+      });
+    }
     if (!isCompact(e.surface)) return next(e);
     return next({ ...e, props: { ...e.props, isExpanded: true } });
+  }).catch(($, e, next) => {
+    diagnose($, "failure", failureDetail("ToolGroup", next.error));
+    return next(e);
   });
 
   // The compact line already carries what the result block would say.
   on("ui.render", { component: "ToolResult" }, async ($, e, next) => {
-    if (e.surface === "terminal") noteView($, expandedFlag(e.props));
+    if (e.surface === "terminal") {
+      noteView($, expandedFlag(e.props), {
+        component: "ToolResult",
+        tool: e.props.tool,
+        tool_use_id: e.props.tool_use_id,
+      });
+    }
     if (!isCompact(e.surface)) return next(e);
     const { Box } = $.ui.resolve(e);
     return Box({});
+  }).catch(($, e, next) => {
+    diagnose($, "failure", {
+      ...failureDetail("ToolResult", next.error),
+      tool: e.props.tool,
+      tool_use_id: e.props.tool_use_id,
+    });
+    return next(e);
   });
 
   // Every call's result is kept as it lands, so a click on a row drawn before it shows it, and
@@ -489,7 +555,15 @@ export const register: Register = (on) => {
       current?.id === e.tool_use_id ? { ...current, ...facts } : current,
     );
     return ran;
-  }).catch(($, e, next) => next(e)); // The pane is a view: a failure here never touches the call.
+  }).catch(($, e, next) => {
+    // The pane is a view: a failure here never touches the call.
+    diagnose($, "failure", {
+      ...failureDetail("tool.call", next.error),
+      tool: e.tool,
+      tool_use_id: e.tool_use_id,
+    });
+    return next(e);
+  });
 
   // Closed by a click, its close mark or Esc, the next click on the same line opens it again. A
   // refused close keeps the pane, and with it the call it shows.
@@ -503,7 +577,11 @@ export const register: Register = (on) => {
       if (shownId === closing?.id) shownId = null;
     }
     return closed;
-  }).catch(($, e, next) => next(e)); // A failed clear never keeps the pane open.
+  }).catch(($, e, next) => {
+    // A failed clear never keeps the pane open.
+    diagnose($, "failure", failureDetail("ui.close", next.error));
+    return next(e);
+  });
 
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
     const { Box, Text, Code } = $.ui.resolve(e);

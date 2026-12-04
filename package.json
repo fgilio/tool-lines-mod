@@ -13,7 +13,8 @@
     "typecheck:mod": "bun scripts/claude-code-types.ts && tsc --noEmit -p tsconfig.mod.json",
     "lint:md": "markdownlint-cli2",
     "test": "bun test ./scripts",
-    "knip": "knip"
+    "knip": "knip",
+    "diagnostics": "bun scripts/diagnostics.ts"
   },
   "trustedDependencies": [
     "lefthook"
