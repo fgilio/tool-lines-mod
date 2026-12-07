@@ -8,10 +8,12 @@ import {
 } from "claude-code/testing";
 
 import {
+  admitEvent,
   appendToSessionLog,
   readSessionLog,
   SESSION_KEY_PREFIX,
   SESSIONS_LIMIT,
+  STORM_LIMIT,
   staleSessionKeys,
   type DiagnosticEvent,
 } from "../hooks/diagnostics";
@@ -301,7 +303,7 @@ test("a result row that says it is expanded draws in full, with no prompt row se
   );
 });
 
-test("a group row the engine draws expanded reports the expanded view", async ($, on) => {
+test("a group row the engine draws expanded leaves the tool rows compact", async ($, on) => {
   fakeEngine(on);
   await $.ui.mount({
     plugin: "tool-lines",
@@ -310,8 +312,8 @@ test("a group row the engine draws expanded reports the expanded view", async ($
     props: { calls: [], isActive: false, isExpanded: true },
     viewport: { columns: 200, rows: 50 },
   });
-  expect(shown(await (await mount($, "ToolUse", BASH_ROW)).drawn())).toBe(
-    "engine",
+  expect(await lineOf(await mount($, "ToolUse", BASH_ROW))).toMatch(
+    /^tool_call: Bash/,
   );
 });
 
@@ -384,6 +386,19 @@ test("a store that refuses the log leaves the line drawn", async ($, on) => {
   expect(await lineOf(await mount($, "ToolUse", BASH_ROW))).toMatch(
     /^tool_call: Bash/,
   );
+});
+
+test("logs the first events of a storm and counts the rest", () => {
+  const gate = { windowStart: 0, count: 0, suppressed: 0 };
+  const admitted = Array.from(
+    { length: STORM_LIMIT + 5 },
+    () => admitEvent(gate, 20_000).isAdmitted,
+  );
+  expect(admitted.filter(Boolean).length).toBe(STORM_LIMIT);
+  expect(admitEvent(gate, 30_000)).toEqual({
+    isAdmitted: true,
+    suppressedBefore: 5,
+  });
 });
 
 const viewEvent = (at: string): DiagnosticEvent => ({

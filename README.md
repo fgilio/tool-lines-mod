@@ -29,6 +29,8 @@ Sometimes a row loses its `tool_call:` line and Claude Code draws its own `● B
   - a hook that failed: which one, whether it threw or ran out of time, its message, and the tool call it drew
 - **`version`**: the Claude Code version.
 
+A module logs at most 20 events in 10 seconds. Past that it counts the events it drops, and the next event it logs carries the count as `suppressedBefore`, so a loop can't push older events out of the log.
+
 Print the log from this repository:
 
 ```sh

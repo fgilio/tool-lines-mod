@@ -59,6 +59,15 @@ export function isGlitch(event: DiagnosticEvent): boolean {
 }
 
 function describe(event: DiagnosticEvent): string {
+  const { suppressedBefore } = event.detail;
+  const storm =
+    typeof suppressedBefore === "number"
+      ? `[${suppressedBefore} events dropped before this one] `
+      : "";
+  return storm + describeEvent(event);
+}
+
+function describeEvent(event: DiagnosticEvent): string {
   const { detail } = event;
   const source = [detail.component, detail.tool, detail.tool_use_id]
     .filter((part) => part !== undefined)
