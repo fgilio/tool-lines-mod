@@ -95,6 +95,21 @@ test("reports failures, glitches and sessions that loaded the mod again", () => 
   );
 });
 
+test("says how many events a storm dropped before an event", () => {
+  const [line] = formatReport([
+    {
+      ...SESSION,
+      loads: ["a"],
+      events: [
+        { ...failure, detail: { ...failure.detail, suppressedBefore: 42 } },
+      ],
+    },
+  ]);
+  expect(line).toContain(
+    "[42 events dropped before this one] FAILED ToolUse hook",
+  );
+});
+
 test("says when nothing was logged", () => {
   expect(formatReport([])).toEqual(["No events logged."]);
 });

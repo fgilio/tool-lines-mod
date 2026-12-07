@@ -19,6 +19,11 @@ export const EVENTS_LIMIT = 200;
 
 const LOADS_LIMIT = 20;
 
+/** The most events a module logs in one storm window; the rest are counted, not logged. */
+export const STORM_LIMIT = 20;
+
+const STORM_WINDOW_MS = 10_000;
+
 const MESSAGE_LIMIT = 300;
 
 /** What an event says, as JSON data: an undefined value is dropped from the store. */
@@ -105,6 +110,35 @@ export function staleSessionKeys(
   return sessions.slice(0, Math.max(sessions.length - limit, 0));
 }
 
+/** Which events of a storm get logged: the first `STORM_LIMIT` of each window. */
+export type StormGate = {
+  windowStart: number;
+  count: number;
+  suppressed: number;
+};
+
+/**
+ * Whether an event at `now` is logged, and how many were dropped before it: a loop that logs
+ * ten events a second would otherwise push every older event out of the session's log.
+ */
+export function admitEvent(
+  gate: StormGate,
+  now: number,
+): { isAdmitted: boolean; suppressedBefore: number } {
+  if (now - gate.windowStart >= STORM_WINDOW_MS) {
+    gate.windowStart = now;
+    gate.count = 0;
+  }
+  gate.count++;
+  if (gate.count > STORM_LIMIT) {
+    gate.suppressed++;
+    return { isAdmitted: false, suppressedBefore: 0 };
+  }
+  const suppressedBefore = gate.suppressed;
+  gate.suppressed = 0;
+  return { isAdmitted: true, suppressedBefore };
+}
+
 /** The facts of a failed hook, its message cut so one event stays small. */
 export function failureDetail(
   hook: string,
@@ -129,6 +163,7 @@ let isLoadPending = false;
 // Events wait here while a write is in flight, so a storm of failures is one write.
 let pending: DiagnosticEvent[] = [];
 let isFlushing = false;
+const storm: StormGate = { windowStart: 0, count: 0, suppressed: 0 };
 
 async function contextOf($: EngineInterface): Promise<Context> {
   const [session, version] = await Promise.all([
@@ -189,12 +224,15 @@ export function diagnose(
   kind: DiagnosticKind,
   detail: DiagnosticDetail,
 ): void {
+  noteLoad($);
+  const now = Date.now();
+  const { isAdmitted, suppressedBefore } = admitEvent(storm, now);
+  if (!isAdmitted) return;
   pending.push({
-    at: new Date().toISOString(),
+    at: new Date(now).toISOString(),
     loadedAt: LOADED_AT,
     kind,
-    detail,
+    detail: suppressedBefore > 0 ? { ...detail, suppressedBefore } : detail,
   });
-  noteLoad($);
   if (!isFlushing) void flush($);
 }

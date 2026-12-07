@@ -245,8 +245,9 @@ const noteStyle = (isError: boolean) =>
 // MARK: View
 
 // A tool row's own flag can't tell the ctrl+o transcript (or --verbose) from a group this mod
-// unfolded, but the person's prompt rows, result rows and the engine's group rows say which view
-// is open. The last one heard is mirrored here so every tool site leaves that view to the engine.
+// unfolded, but the person's prompt rows and result rows say which view is open. A group row's
+// flag does not: the engine draws some groups expanded in the compact view, and two rows that
+// disagree would switch the view on every redraw. The last one heard is mirrored here so every tool site leaves that view to the engine.
 // A module variable, so a hot reload forgets it until one of those rows draws again.
 let isExpandedView = false;
 // When the expanded view began and which tool rows went to the engine since: a switch that
@@ -501,14 +502,6 @@ export const register: Register = (on) => {
 
   // Unfolding hands each grouped read or search to the ToolUse hook, so it flows like every other call.
   on("ui.render", { component: "ToolGroup" }, async ($, e, next) => {
-    // The engine's own flag, before this hook unfolds the group: true only in an expanded view.
-    if (e.surface === "terminal") {
-      noteView($, e.props.isExpanded, {
-        component: "ToolGroup",
-        calls: e.props.calls.length,
-        isActive: e.props.isActive,
-      });
-    }
     if (!isCompact(e.surface)) return next(e);
     return next({ ...e, props: { ...e.props, isExpanded: true } });
   }).catch(($, e, next) => {
