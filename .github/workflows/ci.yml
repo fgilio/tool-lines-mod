@@ -30,7 +30,7 @@ env:
 
 jobs:
   checks:
-    uses: fgilio/claude-plugins/.github/workflows/fleet-ci.yml@4f462abf9701b14207f07dda052d3ac4acb2fe22 # fleet-ci 2026-11-18
+    uses: fgilio/claude-plugins/.github/workflows/fleet-ci.yml@2474eda645bcbb7a05cbdaf5d1b41ebcaca2252c # fleet-ci 2026-12-11
     with:
       profile: code
   # The mod's tests and its strict type check need Claude Code, which the
