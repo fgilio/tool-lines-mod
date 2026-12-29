@@ -22,7 +22,7 @@ import {
 // subject, up to MAX_ROWS.
 const MIN_CHARS = 120;
 const MAX_ROWS = 3;
-// A subject wraps in its own column: under this many cells it stays on one row, cut at the edge.
+// A subject wraps in its own column: under this many cells it stays on one row, cut to fit.
 const MIN_WRAP_CELLS = 40;
 // What a long tool name leaves for the subject on a narrow terminal.
 const MIN_SUBJECT_CELLS = 16;
@@ -227,15 +227,16 @@ function lineFor(
   const labelCells = cellWidth(label.prefix + label.name);
   // The subject wraps in its own column, to the right of the label.
   const column = width - labelCells;
-  const isWrapped = column >= MIN_WRAP_CELLS;
   const result = fieldsOf(row.output);
   const meta = META_PROBES.map((probe) => probe(row, result))
     .filter((note) => note !== undefined)
     .join(", ");
+  const frame = "()".length + (meta === "" ? 0 : cellWidth(` - ${meta}`));
+  // A meta with no room on the row wraps too: the result block that would say it is hidden.
+  const isWrapped = column >= MIN_WRAP_CELLS || frame >= column;
   const budget = isWrapped
     ? Math.min(Math.max(width, MIN_CHARS) - labelCells, column * MAX_ROWS)
     : column;
-  const frame = "()".length + (meta === "" ? 0 : cellWidth(` - ${meta}`));
   const subject = clip(subjectOf(row.input, home), budget - frame);
   return { label, subject, meta, isWrapped };
 }

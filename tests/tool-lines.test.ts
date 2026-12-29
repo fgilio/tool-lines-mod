@@ -237,6 +237,18 @@ test("keeps an MCP call on one row of a narrow terminal", async ($) => {
   expect(texts.map((text) => text.props.wrap)).toContain("truncate-end");
 });
 
+test("wraps a meta that a narrow row has no room for", async ($) => {
+  const row: Row = {
+    ...BASH_ROW,
+    isErrored: true,
+    output: { stdout: "", stderr: "", timedOutAfterMs: 1000 },
+  };
+  const ui = await mount($, "ToolUse", row, 30);
+  expect(await lineOf(ui)).toMatch(/\) - error, timed out$/);
+  const texts = await ui.findAll({ type: "Text" });
+  expect(texts.map((text) => text.props.wrap)).not.toContain("truncate-end");
+});
+
 test("cuts a tool name that would leave no room for the subject", async ($) => {
   const row = { ...MCP_ROW, tool: `mcp__server__${"x".repeat(80)}` };
   for (const columns of [30, 45, 62, 100]) {
