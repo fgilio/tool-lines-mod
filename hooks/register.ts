@@ -18,9 +18,14 @@ import {
 
 // MARK: Layout
 
-// Wide terminals fit the whole line on one row; narrow ones may wrap, up to MAX_ROWS.
+// Wide terminals fit the whole line on one row. Narrower ones shorten the label and may wrap the
+// subject, up to MAX_ROWS.
 const MIN_CHARS = 120;
 const MAX_ROWS = 3;
+// A subject wraps in its own column: under this many cells it stays on one row, cut to fit.
+const MIN_WRAP_CELLS = 40;
+// What a long tool name leaves for the subject on a narrow terminal.
+const MIN_SUBJECT_CELLS = 16;
 // The engine indents transcript rows, so a line sized to the full width would spill onto a second row.
 const GUTTER = 4;
 // The viewport is absent until the terminal has been measured.
@@ -154,7 +159,21 @@ const META_PROBES: MetaProbe[] = [
 
 // MARK: Line
 
-type ToolLine = { subject: string; meta: string };
+type ToolLabel = { prefix: string; name: string };
+
+type ToolLine = {
+  label: ToolLabel;
+  subject: string;
+  meta: string;
+  isWrapped: boolean;
+};
+
+// `mcp__<server>__<tool>`, where a claude.ai connector or a plugin adds its own prefix to the server.
+const MCP_TOOL = /^mcp__(?:claude_ai_|plugin_)?(.+?)__(.+)$/;
+
+/** An MCP tool's name as `server:tool`; any other name as it is. */
+export const shortenToolName = (tool: string): string =>
+  tool.replace(MCP_TOOL, "$1:$2");
 
 // MARK: Cells
 
@@ -189,7 +208,14 @@ function clip(text: string, room: number): string {
   return kept + "…";
 }
 
-// The subject is the only part cut, so the tool name and meta always stay readable.
+function labelFor(tool: string, width: number): ToolLabel {
+  if (width >= MIN_CHARS) return { prefix: "tool_call: ", name: tool };
+  return {
+    prefix: "",
+    name: clip(shortenToolName(tool), width - MIN_SUBJECT_CELLS),
+  };
+}
+
 function lineFor(
   row: ToolFacts,
   columns: number,
@@ -197,22 +223,23 @@ function lineFor(
 ): ToolLine {
   // 2 is the dot's column, which the summary text sits beside.
   const width = Math.max(columns - GUTTER - 2, 20);
-  const label = labelOf(row.tool);
+  const label = labelFor(row.tool, width);
+  const labelCells = cellWidth(label.prefix + label.name);
   // The subject wraps in its own column, to the right of the label.
-  const column = Math.max(width - cellWidth(label), 20);
+  const column = width - labelCells;
   const result = fieldsOf(row.output);
   const meta = META_PROBES.map((probe) => probe(row, result))
     .filter((note) => note !== undefined)
     .join(", ");
-  const budget = Math.min(
-    Math.max(width, MIN_CHARS) - cellWidth(label),
-    column * MAX_ROWS,
-  );
   const frame = "()".length + (meta === "" ? 0 : cellWidth(` - ${meta}`));
-  return { subject: clip(subjectOf(row.input, home), budget - frame), meta };
+  // A meta with no room on the row wraps too: the result block that would say it is hidden.
+  const isWrapped = column >= MIN_WRAP_CELLS || frame >= column;
+  const budget = isWrapped
+    ? Math.min(Math.max(width, MIN_CHARS) - labelCells, column * MAX_ROWS)
+    : column;
+  const subject = clip(subjectOf(row.input, home), budget - frame);
+  return { label, subject, meta, isWrapped };
 }
-
-const labelOf = (tool: string) => `tool_call: ${tool}`;
 
 // A hover scope is 1 to 64 characters and a call id has no bound, so a long id is cut to its
 // tail and a hash of the whole, which keeps two calls apart.
@@ -463,8 +490,10 @@ export const register: Register = (on) => {
               hover,
               onPress: toggleDetail,
               children: [
-                Text({ dimColor: true, children: ["tool_call: "] }),
-                Text({ bold: true, children: [row.tool] }),
+                ...(line.label.prefix === ""
+                  ? []
+                  : [Text({ dimColor: true, children: [line.label.prefix] })]),
+                Text({ bold: true, children: [line.label.name] }),
               ],
             }),
           ],
@@ -473,7 +502,7 @@ export const register: Register = (on) => {
           flexShrink: 1,
           children: [
             Text({
-              wrap: "wrap",
+              wrap: line.isWrapped ? "wrap" : "truncate-end",
               children: [
                 `(${line.subject})`,
                 ...(line.meta === ""

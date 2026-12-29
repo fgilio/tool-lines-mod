@@ -17,7 +17,11 @@ import {
   staleSessionKeys,
   type DiagnosticEvent,
 } from "../hooks/diagnostics";
-import { shortenCommand, shortenPaths } from "../hooks/register";
+import {
+  shortenCommand,
+  shortenPaths,
+  shortenToolName,
+} from "../hooks/register";
 
 type TestDollar = Parameters<TestBody>[0];
 type TestOn = Parameters<TestBody>[1];
@@ -213,6 +217,71 @@ test("lets a narrow terminal wrap to a few rows", async ($) => {
   expect(
     (await lineOf(await mount($, "ToolUse", longRow(400), 60))).length,
   ).toBe(120);
+});
+
+const MCP_ROW: Row = {
+  ...BASH_ROW,
+  tool: "mcp__claude_ai_Nightwatch__list_exceptions",
+  input: { environment_id: "a24f4c56-b7f2-4233-bb9b-8e2bca125b0f" },
+  output: {},
+};
+
+test("keeps an MCP call on one row of a narrow terminal", async ($) => {
+  const ui = await mount($, "ToolUse", MCP_ROW, 62);
+  const line = await lineOf(ui);
+  expect(line).toMatch(
+    /^Nightwatch:list_exceptions\(\{"environment_id":.*…\)$/,
+  );
+  expect(line.length).toBe(62 - 4 - 2);
+  const texts = await ui.findAll({ type: "Text" });
+  expect(texts.map((text) => text.props.wrap)).toContain("truncate-end");
+});
+
+test("wraps a meta that a narrow row has no room for", async ($) => {
+  const row: Row = {
+    ...BASH_ROW,
+    isErrored: true,
+    output: { stdout: "", stderr: "", timedOutAfterMs: 1000 },
+  };
+  const ui = await mount($, "ToolUse", row, 30);
+  expect(await lineOf(ui)).toMatch(/\) - error, timed out$/);
+  const texts = await ui.findAll({ type: "Text" });
+  expect(texts.map((text) => text.props.wrap)).not.toContain("truncate-end");
+});
+
+test("cuts a tool name that would leave no room for the subject", async ($) => {
+  const row = { ...MCP_ROW, tool: `mcp__server__${"x".repeat(80)}` };
+  for (const columns of [30, 45, 62, 100]) {
+    // oxlint-disable-next-line no-await-in-loop -- one width at a time keeps the kit's order
+    const line = await lineOf(await mount($, "ToolUse", row, columns));
+    expect(line).toMatch(/^server.*…\(.*…\)$|^ser…\(.*…\)$/);
+    expect(line.length).toBe(columns - 4 - 2);
+  }
+});
+
+test("writes the full label from the width that fits a whole line", async ($) => {
+  expect(await lineOf(await mount($, "ToolUse", MCP_ROW, 126))).toMatch(
+    /^tool_call: mcp__claude_ai_Nightwatch__list_exceptions\(/,
+  );
+  expect(await lineOf(await mount($, "ToolUse", MCP_ROW, 125))).toMatch(
+    /^Nightwatch:list_exceptions\(/,
+  );
+});
+
+test("names an MCP tool by its server and tool", () => {
+  expect(
+    [
+      "mcp__claude_ai_data_publica_la__query_gufo",
+      "mcp__claude-in-chrome__find",
+      "mcp__plugin_claude-platform_docs__get_doc",
+      "Bash",
+    ].map(shortenToolName),
+  ).toEqual([
+    "data_publica_la:query_gufo",
+    "claude-in-chrome:find",
+    "claude-platform_docs:get_doc",
+    "Bash",
+  ]);
 });
 
 test("gives the subject the whole row on a wide terminal", async ($) => {
